@@ -5,9 +5,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from aroman.core.config import Settings
-from aroman.demo_checkout import DemoOrders, OrderReceipt, router
+from aroman.core.config import Settings, get_settings
+from aroman.demo_checkout import DEMO_UNIT_PRICES_IRR, DemoOrders, OrderReceipt, router
 from aroman.exploration_api import app as showcase_app
+from scripts.seed_reference_catalog_preview import FRAGRANCES
 from tests.conftest import login
 
 PATH = "/api/v1/demo-checkout/quote"
@@ -71,6 +72,11 @@ def test_rejects_invalid_quantities_and_client_prices(client, quote_client, chan
 def test_does_not_accept_duplicate_items(client, quote_client):
     line = seeded_cart(client)[0]
     assert quote_client.post(PATH, json={"items": [line, line]}).status_code == 422
+
+
+def test_reference_showcase_fragrances_have_no_demo_prices():
+    reference_slugs = {str(item["slug"]) for item in FRAGRANCES}
+    assert reference_slugs.isdisjoint(DEMO_UNIT_PRICES_IRR)
 
 
 def test_default_api_and_showcase_omit_the_route(client):
@@ -193,3 +199,71 @@ def test_order_requires_session_and_csrf_and_replays_same_receipt(
 def test_rejects_non_test_opt_in(environment):
     with pytest.raises(ValidationError, match="Demo checkout is available only in the test"):
         Settings(environment=environment, demo_checkout_enabled=True)
+
+
+FIXED_OTP_SETTINGS = {
+    "database_url": "sqlite:////tmp/aroman-fixed-otp-test.sqlite3",
+    "otp_pepper": "test-otp-pepper-aaaaaaaaaaaaaaaaaaaaaaa",
+    "session_pepper": "test-session-pepper-bbbbbbbbbbbbbbbbbbb",
+    "environment": "test",
+    "sms_provider": "fake",
+    "fake_sms_enabled": True,
+    "demo_checkout_enabled": True,
+    "demo_fixed_otp_enabled": True,
+    "cookie_secure": False,
+}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"environment": "development"},
+        {"sms_provider": "unconfigured"},
+        {"fake_sms_enabled": False},
+        {"demo_checkout_enabled": False},
+    ],
+)
+def test_fixed_otp_requires_the_complete_local_demo_configuration(changes):
+    with pytest.raises(ValidationError, match="Fixed demo OTP requires"):
+        Settings(**(FIXED_OTP_SETTINGS | changes))
+
+
+def test_fixed_otp_uses_the_existing_challenge_and_verification_flow(client, sms, monkeypatch):
+    configured = Settings(**FIXED_OTP_SETTINGS)
+    monkeypatch.setitem(client.app.dependency_overrides, get_settings, lambda: configured)
+    mobile = "09990000091"
+
+    challenge = client.post("/api/v1/auth/challenges", json={"mobile": mobile})
+    assert challenge.status_code == 202
+    assert "827115" not in challenge.text
+    assert "otp" not in challenge.json() and "code" not in challenge.json()
+    assert sms.messages[-1] == ("+989990000091", "827115")
+
+    verified = client.post(
+        "/api/v1/auth/verify", json={"mobile": mobile, "code": "827115"}
+    )
+    assert verified.status_code == 200
+    assert client.get("/api/v1/auth/session").status_code == 200
+
+
+def test_fixed_otp_is_rejected_when_demo_checkout_is_disabled(client, sms, monkeypatch):
+    from aroman.authentication import api as auth_api
+
+    monkeypatch.setattr(auth_api.secrets, "randbelow", lambda _: 123456)
+    configured = Settings(
+        **(FIXED_OTP_SETTINGS | {"demo_checkout_enabled": False, "demo_fixed_otp_enabled": False})
+    )
+    monkeypatch.setitem(client.app.dependency_overrides, get_settings, lambda: configured)
+    mobile = "09990000092"
+
+    challenge = client.post("/api/v1/auth/challenges", json={"mobile": mobile})
+    assert challenge.status_code == 202
+    assert sms.messages[-1] == ("+989990000092", "123456")
+    rejected = client.post(
+        "/api/v1/auth/verify", json={"mobile": mobile, "code": "827115"}
+    )
+    assert rejected.status_code == 400
+    accepted = client.post(
+        "/api/v1/auth/verify", json={"mobile": mobile, "code": "123456"}
+    )
+    assert accepted.status_code == 200
