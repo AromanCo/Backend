@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     sms_provider: Literal["unconfigured", "fake"] = "unconfigured"
     fake_sms_enabled: bool = False
     demo_checkout_enabled: bool = False
+    demo_fixed_otp_enabled: bool = False
     cors_origins: str = "http://localhost:3000"
     trusted_proxy_cidrs: str = ""
     cookie_secure: bool = True
@@ -47,6 +48,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def secure_configuration(self) -> "Settings":
+        if self.demo_fixed_otp_enabled and not (
+            self.environment == "test"
+            and self.sms_provider == "fake"
+            and self.fake_sms_enabled
+            and self.demo_checkout_enabled
+        ):
+            raise ValueError(
+                "Fixed demo OTP requires test environment, opted-in Fake SMS, and demo checkout"
+            )
         if self.demo_checkout_enabled and self.environment != "test":
             raise ValueError("Demo checkout is available only in the test environment")
         if not self.database_url:

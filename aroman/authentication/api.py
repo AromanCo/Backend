@@ -140,7 +140,7 @@ def request_code(
         or recent_count(db, AuthChallenge.requester_digest, peer_key, 60) >= 20
     ):
         raise HTTPException(429, "Try again later")
-    code = f"{secrets.randbelow(1_000_000):06d}"
+    code = "827115" if settings.demo_fixed_otp_enabled else f"{secrets.randbelow(1_000_000):06d}"
     challenge = AuthChallenge(
         mobile_digest=mobile_key,
         code_digest=digest(code, settings.otp_pepper),
